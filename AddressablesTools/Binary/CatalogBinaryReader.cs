@@ -9,6 +9,8 @@ namespace AddressablesTools.Binary
     internal class CatalogBinaryReader : BinaryReader
     {
         public int Version { get; set; } = 1;
+        // are the parts of dynamic strings stored last to first?
+        public bool ReversedDynamicStrings { get; set; } = false;
 
         private readonly Dictionary<uint, object> _objCache = [];
 
@@ -47,7 +49,7 @@ namespace AddressablesTools.Binary
             }
         }
 
-        private string ReadDynamicString(long offset, bool unicode, char sep)
+        private List<string> ReadDynamicStringParts(long offset)
         {
             BaseStream.Position = offset;
 
@@ -67,10 +69,16 @@ namespace AddressablesTools.Binary
                 BaseStream.Position = nextPartOffset;
             }
 
+            return partStrs;
+        }
+
+        private string ReadDynamicString(long offset, char sep)
+        {
+            List<string> partStrs = ReadDynamicStringParts(offset);
             if (partStrs.Count == 1)
                 return partStrs[0];
 
-            if (Version > 1)
+            if (ReversedDynamicStrings)
                 return string.Join(sep, partStrs.AsEnumerable().Reverse());
             else
                 return string.Join(sep, partStrs);
@@ -98,8 +106,36 @@ namespace AddressablesTools.Binary
             }
             else
             {
-                return CacheAndReturn((uint)offset, ReadDynamicString(offset, unicode, dynstrSep));
+                return CacheAndReturn((uint)offset, ReadDynamicString(offset, dynstrSep));
             }
+        }
+
+        // version 2+ is always reversed, but version 1 can be either depending on the
+        // addressables release (1.21.18 and 1.28.0-1.29.0 are reversed, others are not)
+        // and nothing in the header says which. version 1 always has full assembly names
+        // (Name, Version=0.0.0.0, Culture=neutral, ...) so we can use the first one
+        // we have to check which order makes sense.
+        public void DetectDynamicStringOrder(uint objInitDataOffset)
+        {
+            if (Version > 1)
+            {
+                ReversedDynamicStrings = true;
+                return;
+            }
+
+            BaseStream.Position = objInitDataOffset + 4; // skip id
+            BaseStream.Position = ReadUInt32(); // object type
+            uint assemblyNameOffset = ReadUInt32();
+            if (assemblyNameOffset == uint.MaxValue || (assemblyNameOffset & 0x40000000) == 0)
+            {
+                ReversedDynamicStrings = false;
+                return;
+            }
+
+            List<string> partStrs = ReadDynamicStringParts(assemblyNameOffset & 0x3fffffff);
+            int versionIndex = partStrs.FindIndex(s => s.Contains("Version="));
+            int cultureIndex = partStrs.FindIndex(s => s.Contains("Culture="));
+            ReversedDynamicStrings = cultureIndex != -1 && cultureIndex < versionIndex;
         }
 
         public uint[] ReadOffsetArray(uint encodedOffset)

@@ -104,6 +104,9 @@ namespace AddressablesTools.Catalog
 
             Version = reader.Version;
 
+            // must be done before any other strings are read
+            reader.DetectDynamicStringOrder(header.InstanceProviderOffset);
+
             LocatorId = reader.ReadEncodedString(header.IdOffset);
             BuildResultHash = reader.ReadEncodedString(header.BuildResultHashOffset);
 
